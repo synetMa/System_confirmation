@@ -49,6 +49,9 @@ QUICKLIVRAISON_STATE_MAP = {
 
 # colis_state values that must not be polled anymore
 QUICKLIVRAISON_FINAL_STATES = ("delivered", "Retourne", "cancelled", "draft")
+QUICKLIVRAISON_CRON_FINAL_STATES = QUICKLIVRAISON_FINAL_STATES + (
+    "OUT_OF_AREA", "REFUSE", "CANCELED", "ANN", "CANCELED_BY_VENDEUR", "DOUBLE",
+)
 
 
 class ColisConfirmation(models.Model):
@@ -566,8 +569,7 @@ class ColisConfirmation(models.Model):
         for order in self:
             if order.colis_state not in ["draft", "confirmed"]:
                 continue
-            order.colis_state = "cancelled"
-            order.delivery_status = "Annulee"
+            order.write({"colis_state": "cancelled", "delivery_status": "Annulee"})
         return True
 
     def resend_to_api(self):
@@ -834,8 +836,10 @@ class ColisConfirmation(models.Model):
             [
                 ("api_state", "=", "sent"),
                 ("tracking_number", "!=", False),
-
-                ("colis_state", "not in", list(QUICKLIVRAISON_FINAL_STATES)),
+                ("colis_state", "not in", list(QUICKLIVRAISON_CRON_FINAL_STATES)),
+                "|",
+                ("delivery_status", "=", False),
+                ("delivery_status", "not in", ["Annulee", "Retournee"]),
             ],
             order="last_sync_attempt asc nulls first, id asc",
             limit=100,

@@ -112,6 +112,16 @@ class TestOrderCreation(TransactionCase):
         with self.assertRaises(UserError):
             api.creation_orders()
 
+    def test_creation_orders_include_out_of_stock_status(self):
+        order = self.create_order()
+        api = self.env["system.confirmation.colis"].with_user(self.creator)
+        item = next(item for item in api.creation_orders()["orders"] if item["id"] == order.id)
+        self.assertFalse(item["out_of_stock"])
+        order.write({"out_of_stock": True})
+        item = next(item for item in api.creation_orders()["orders"] if item["id"] == order.id)
+        self.assertTrue(item["out_of_stock"])
+        self.assertEqual(item["state"], "draft")
+
     def test_confirmed_and_shared_customers_are_protected(self):
         order = self.create_order()
         api = self.env["system.confirmation.colis"].with_user(self.creator)
@@ -137,6 +147,74 @@ class TestOrderCreation(TransactionCase):
         self.assertFalse(self.env["system.confirmation.client"].search([
             ("telephone", "=", self.customer["phone"])
         ]))
+
+    def test_repeat_customer_is_updated_and_reused(self):
+        first = self.create_order()
+        client = first.client
+        second_city = self.env["system.confirmation.villes"].create({
+            "name": "Other creator city", "code": "902",
+        })
+        api = self.env["system.confirmation.colis"].with_user(self.creator)
+        result = api.create_draft_order({
+            "client": dict(self.customer, name="Updated customer", address="New address", city=second_city.id),
+            "amount": 25,
+            "items": [{"product_id": self.product.id, "quantity": 1}],
+        })
+        second = self.env["system.confirmation.colis"].browse(result["id"])
+        self.assertEqual(second.client, client)
+        self.assertEqual(client.name, "Updated customer")
+        self.assertEqual(client.adresse, "New address")
+        self.assertEqual(client.ville, second_city)
+        self.assertEqual(first.client_adresse, "New address")
+        self.assertEqual(self.env["system.confirmation.client"].search_count([
+            ("telephone", "=", self.customer["phone"]),
+        ]), 1)
+
+    def test_repeat_archived_customer_is_reused(self):
+        first = self.create_order()
+        client = first.client
+        client.active = False
+        second = self.env["system.confirmation.colis"].with_user(self.creator).create_draft_order({
+            "client": dict(self.customer, address="Updated address"),
+            "amount": 25,
+            "items": [{"product_id": self.product.id, "quantity": 1}],
+        })
+        self.assertEqual(self.env["system.confirmation.colis"].browse(second["id"]).client, client)
+        self.assertEqual(client.adresse, "Updated address")
+        self.assertFalse(client.active)
+
+    def test_product_location_stock_excludes_transit_and_other_companies(self):
+        product = self.env["product.product"].create({
+            "name": "Location stock test", "sale_ok": True, "is_storable": True,
+        })
+        locations = self.env["stock.location"]
+        stock = locations.create({
+            "name": "Location test stock", "usage": "internal", "company_id": self.env.company.id,
+        })
+        other_stock = locations.create({
+            "name": "Location test second stock", "usage": "internal", "company_id": self.env.company.id,
+        })
+        transit = locations.create({
+            "name": "Location test transit", "usage": "transit", "company_id": self.env.company.id,
+        })
+        other_company = self.env["res.company"].create({"name": "Location test other company"})
+        foreign = locations.create({
+            "name": "Location test foreign", "usage": "internal", "company_id": other_company.id,
+        })
+        quant = self.env["stock.quant"]
+        quant._update_available_quantity(product, stock, 5)
+        quant._update_available_quantity(product, other_stock, 3)
+        quant._update_available_quantity(product, transit, 7)
+        quant.with_company(other_company)._update_available_quantity(product, foreign, 9)
+        quant._update_reserved_quantity(product, stock, 2)
+        result = self.env["system.confirmation.colis"].with_user(self.creator).creation_products(
+            "Location stock test"
+        )
+        item = next(item for item in result if item["id"] == product.id)
+        self.assertEqual(
+            {location["id"]: location["quantity"] for location in item["locations"]},
+            {stock.id: 5, other_stock.id: 3},
+        )
 
     def test_edit_draft_products_and_audit(self):
         order = self.create_order()

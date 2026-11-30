@@ -122,7 +122,15 @@ body.o_order_creator_fullscreen .o_main_navbar {
     &__row small { margin-top: 4px; color: #89869a; font-size: 12px; }
     &__order_summary { display: flex; flex: 1 1 100%; align-items: flex-start; justify-content: space-between; gap: 12px; min-width: 0; }
     &__order_summary > div { min-width: 0; overflow-wrap: anywhere; }
+    &__order_badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+    &__order_badges .o_order_creator__badge { max-width: 100%; }
     &__product { display: flex; flex: 1 1 180px; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+    &__stock { margin-top: 6px; font-size: 12px; }
+    &__stock summary { display: flex; align-items: center; gap: 6px; width: fit-content; color: #5e45a0; cursor: pointer; font-weight: 700; list-style: none; }
+    &__stock summary::-webkit-details-marker { display: none; }
+    &__stock summary i { font-size: 10px; transition: transform .15s; }
+    &__stock[open] summary i { transform: rotate(90deg); }
+    &__stock_locations { padding-left: 16px; }
     &__product_image { position: relative; display: grid; place-items: center; flex: 0 0 52px; width: 52px; height: 52px; overflow: hidden; color: #a6a0b5; background: #f0eef5; border: 1px solid #ece9f2; border-radius: 6px; }
     &__product_image img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
     &__product_image img[hidden] { display: none; }

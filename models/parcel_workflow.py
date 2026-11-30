@@ -93,7 +93,17 @@ class ColisWorkflow(models.Model):
         }
         if protected.intersection(vals) and not self.env.su:
             raise AccessError(_("Workflow fields can only be changed through parcel actions."))
-        return super().write(vals)
+        previous = {
+            colis.id: (colis.colis_state, colis.delivery_status)
+            for colis in self
+        } if vals.get("delivery_status") == "Annulee" else {}
+        result = super().write(vals)
+        for colis in self:
+            old_state, old_delivery = previous.get(colis.id, (False, False))
+            if (old_state and old_state != "draft" and colis.colis_state != "draft"
+                    and old_delivery != "Annulee"):
+                colis.sudo()._create_automatic_return("cancellation")
+        return result
 
     @api.depends("items_line_ids.quantity", "return_ids.state", "return_ids.line_ids.quantity")
     def _compute_return_status(self):
@@ -605,7 +615,8 @@ class ColisReturn(models.Model):
         "system.confirmation.colis", required=True, index=True, ondelete="restrict", tracking=True
     )
     source = fields.Selection(
-        [("manual", "Manual"), ("tracking", "Tracking Return"), ("archive", "Archive")],
+        [("manual", "Manual"), ("tracking", "Tracking Return"),
+         ("cancellation", "Cancellation"), ("archive", "Archive")],
         required=True,
         default="manual",
         readonly=True,

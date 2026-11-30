@@ -565,6 +565,17 @@ class TestSystemConfirmation(TransactionCase):
         draft = self._synced_colis("TRK-FINAL-3")
         draft.colis_state = "draft"
         active = self._synced_colis("TRK-FINAL-4")
+        delivery_cancelled = self._synced_colis("TRK-FINAL-5")
+        delivery_cancelled.delivery_status = "Annulee"
+        delivery_returned = self._synced_colis("TRK-FINAL-6")
+        delivery_returned.delivery_status = "Retournee"
+        in_progress = self._synced_colis("TRK-FINAL-7")
+        in_progress.delivery_status = "Encours"
+        for index, state in enumerate((
+            "OUT_OF_AREA", "REFUSE", "CANCELED", "ANN", "CANCELED_BY_VENDEUR", "DOUBLE",
+        )):
+            terminal = self._synced_colis("TRK-TERMINAL-%s" % index)
+            terminal.colis_state = state
 
         called = []
 
@@ -578,8 +589,12 @@ class TestSystemConfirmation(TransactionCase):
         ):
             self.env["system.confirmation.colis"]._cron_sync_status_from_api()
 
-        self.assertEqual(len(called), 1, "Only the active colis should be polled")
-        self.assertIn("TRK-FINAL-4", called[0])
+        self.assertEqual(len(called), 2, "Only eligible active parcels should be polled")
+        self.assertEqual({url.rsplit("/", 1)[-1] for url in called}, {
+            "TRK-FINAL-4", "TRK-FINAL-7",
+        })
+        self.assertFalse(delivery_cancelled.last_sync_attempt)
+        self.assertFalse(delivery_returned.last_sync_attempt)
 
     def test_cron_sync_applies_status_via_api_call(self):
         colis = self._synced_colis("TRK-CRON-1")
@@ -832,6 +847,98 @@ class TestSystemConfirmation(TransactionCase):
         self.assertEqual(len(colis.return_ids.filtered(lambda ret: ret.source == "tracking")), 1)
         self.assertEqual(len(returns.stock_move_ids), move_count)
         self.assertEqual(colis.return_status, "full")
+
+    def test_cancelled_delivery_returns_stock_only_once(self):
+        colis = self._create_colis()
+        colis.write({"colis_state": "confirmed"})
+        quant = self.env["stock.quant"]
+        initial = quant._get_available_quantity(self.product, self.stock_location, strict=True)
+        colis._create_stock_moves()
+        self.assertEqual(
+            quant._get_available_quantity(self.product, self.stock_location, strict=True),
+            initial - 2,
+        )
+        colis.write({"delivery_status": "Annulee"})
+        returns = colis.return_ids.filtered(lambda ret: ret.source == "cancellation")
+        self.assertEqual(len(returns), 1)
+        self.assertEqual(returns.state, "done")
+        self.assertEqual(colis.return_status, "full")
+        self.assertEqual(
+            quant._get_available_quantity(self.product, self.stock_location, strict=True), initial
+        )
+        colis.write({"delivery_status": "Annulee"})
+        colis.write({"delivery_status": "Encours"})
+        colis.write({"delivery_status": "Annulee"})
+        self.assertEqual(len(colis.return_ids), 1)
+        self.assertEqual(
+            quant._get_available_quantity(self.product, self.stock_location, strict=True), initial
+        )
+
+    def test_tracking_cancel_returns_remaining_stock_after_partial_return(self):
+        colis = self._create_colis()
+        colis.write({
+            "colis_state": "confirmed", "tracking_number": "TRK-CANCEL-RETURN",
+        })
+        quant = self.env["stock.quant"]
+        initial = quant._get_available_quantity(self.product, self.stock_location, strict=True)
+        colis._create_stock_moves()
+        partial = self.env["system.confirmation.return"].create({
+            "colis_id": colis.id,
+            "line_ids": [(0, 0, {"colis_line_id": colis.items_line_ids.id, "quantity": 1})],
+        })
+        partial.sudo().action_validate()
+        package = self.env["track.package"].create({
+            "barcode": "TRK-CANCEL-RETURN", "state": "Encours",
+        })
+        package.write({"state": "Annulee"})
+        cancellation = colis.return_ids.filtered(lambda ret: ret.source == "cancellation")
+        self.assertEqual(cancellation.state, "done")
+        self.assertEqual(cancellation.line_ids.quantity, 1)
+        self.assertEqual(colis.delivery_status, "Annulee")
+        self.assertEqual(
+            quant._get_available_quantity(self.product, self.stock_location, strict=True), initial
+        )
+        package.write({"state": "Retournee"})
+        self.assertEqual(len(colis.return_ids), 2)
+        self.assertEqual(
+            quant._get_available_quantity(self.product, self.stock_location, strict=True), initial
+        )
+
+    def test_draft_cancellation_never_creates_stock_return(self):
+        colis = self._create_colis()
+        # Even if inconsistent data says stock was processed, a draft is not returned.
+        colis._create_stock_moves()
+        colis.write({"delivery_status": "Annulee"})
+        self.assertFalse(colis.return_ids)
+        colis.write({"delivery_status": "Encours"})
+        colis.action_cancel()
+        self.assertEqual(colis.colis_state, "cancelled")
+        self.assertEqual(colis.delivery_status, "Annulee")
+        self.assertFalse(colis.return_ids)
+
+    def test_cancel_action_returns_confirmed_stock(self):
+        colis = self._create_colis()
+        colis.write({"colis_state": "confirmed"})
+        colis._create_stock_moves()
+        colis.action_cancel()
+        self.assertEqual(colis.colis_state, "cancelled")
+        self.assertEqual(colis.return_status, "full")
+        self.assertEqual(colis.return_ids.source, "cancellation")
+
+    def test_cancelled_delivery_without_outbound_does_not_add_stock(self):
+        colis = self._create_colis()
+        colis.write({"colis_state": "confirmed"})
+        initial = self.env["stock.quant"]._get_available_quantity(
+            self.product, self.stock_location, strict=True
+        )
+        colis.write({"delivery_status": "Annulee"})
+        self.assertFalse(colis.return_ids)
+        self.assertEqual(
+            self.env["stock.quant"]._get_available_quantity(
+                self.product, self.stock_location, strict=True
+            ),
+            initial,
+        )
 
     def test_archive_retries_stock_without_repeating_delete(self):
         colis = self._create_colis()

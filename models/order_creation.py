@@ -37,9 +37,32 @@ class OrderCreation(models.Model):
         domain = [("sale_ok", "=", True)]
         if query:
             domain += ["|", ("name", "ilike", query), ("default_code", "ilike", query)]
-        return self.env["product.product"].sudo().search_read(
-            domain, ["name", "default_code"], limit=30, order="name"
+        products = self.env["product.product"].sudo().search_read(
+            domain, ["name", "default_code", "is_storable"], limit=30, order="name"
         )
+        stock_by_product = {product["id"]: [] for product in products}
+        if products:
+            groups = self.env["stock.quant"].sudo()._read_group(
+                [
+                    ("product_id", "in", list(stock_by_product)),
+                    ("location_id.usage", "=", "internal"),
+                    ("company_id", "in", [False, self.env.company.id]),
+                ],
+                ["product_id", "location_id"],
+                ["quantity:sum"],
+            )
+            for product, location, quantity in groups:
+                if quantity > 0:
+                    stock_by_product[product.id].append({
+                        "id": location.id,
+                        "name": location.complete_name,
+                        "quantity": quantity,
+                    })
+        for product in products:
+            product["locations"] = sorted(
+                stock_by_product[product["id"]], key=lambda location: location["name"]
+            )
+        return products
 
     @api.model
     def creation_orders(self, offset=0):
@@ -56,6 +79,7 @@ class OrderCreation(models.Model):
             "state_label": dict(order._fields["colis_state"].selection).get(
                 order.colis_state, order.colis_state
             ),
+            "out_of_stock": order.out_of_stock,
             "amount": order.amount,
             "client_name": order.client.name or "",
             "client_phone": order.client.telephone or "",
@@ -79,10 +103,13 @@ class OrderCreation(models.Model):
         return {"name": name, "telephone": phone, "adresse": address, "ville": city.id}
 
     @api.model
-    def _creation_find_client(self, values):
+    def _creation_find_client(self, values, update_existing=False):
         client = self.env["system.confirmation.client"].sudo().with_context(active_test=False).search(
             [("telephone", "=", values["telephone"])], limit=1
         )
+        if client and update_existing:
+            client.write(values)
+            return client
         if client and (not client.active or client.name != values["name"] or
                        client.adresse != values["adresse"] or client.ville.id != values["ville"]):
             raise UserError(_("This phone number is already in use with different customer information. Contact a manager."))
@@ -112,7 +139,7 @@ class OrderCreation(models.Model):
             if not product or not product.active or not product.sale_ok or not math.isfinite(qty) or qty <= 0:
                 raise UserError(_("Invalid product or quantity."))
             lines.append((0, 0, {"product_id": product.id, "quantity": qty}))
-        client = self._creation_find_client(values)
+        client = self._creation_find_client(values, update_existing=True)
         order = self.sudo().create({
             "origin": origin.id, "client": client.id, "amount": amount,
             "shipping_cost": 35.0,

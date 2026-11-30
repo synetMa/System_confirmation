@@ -30,14 +30,14 @@
                     </div>
                     <section class="o_order_creator__card o_order_creator__step_panel" t-att-class="state.stepDirection === 'back' ? 'o_order_creator__step_panel--back' : ''" t-if="state.step === 1">
                         <h2>Choisir les produits</h2>
-                        <p>Recherchez un produit par nom ou référence.</p>
+                        <p>Recherchez un produit par nom ou référence. Le stock physique affiché exclut le transit ; les réservations et le lieu d'expédition configuré peuvent limiter la quantité commandable.</p>
                         <label class="o_order_creator__label" for="order-product-search">Rechercher</label>
                         <input id="order-product-search" class="o_order_creator__input" type="search" placeholder="Nom ou référence du produit" t-att-value="state.query" t-on-input="onSearch"/>
                         <div class="o_order_creator__list">
                             <div class="o_order_creator__row" t-foreach="state.products" t-as="product" t-key="product.id">
                                 <div class="o_order_creator__product">
                                     <span class="o_order_creator__product_image"><i class="fa fa-picture-o" aria-hidden="true"/><img t-att-src="'/web/image/product.product/' + product.id + '/image_128'" alt="" loading="lazy" t-on-error="onProductImageError"/></span>
-                                    <div><strong t-esc="product.name"/><small t-esc="product.default_code || 'Sans référence'"/></div>
+                                    <div><strong t-esc="product.name"/><small t-esc="product.default_code || 'Sans référence'"/><t t-call="order_creation_process.product_stock"/></div>
                                 </div>
                                 <button type="button" class="o_order_creator__secondary" t-on-click="() => this.addItem(product)"><i class="fa fa-plus"/> Ajouter</button>
                             </div>
@@ -51,7 +51,7 @@
                             <div class="o_order_creator__row" t-foreach="state.cart" t-as="product" t-key="product.id">
                                 <div class="o_order_creator__product">
                                     <span class="o_order_creator__product_image"><i class="fa fa-picture-o" aria-hidden="true"/><img t-att-src="'/web/image/product.product/' + product.id + '/image_128'" alt="" loading="lazy" t-on-error="onProductImageError"/></span>
-                                    <div><strong t-esc="product.name"/><small t-esc="product.default_code || 'Sans référence'"/></div>
+                                    <div><strong t-esc="product.name"/><small t-esc="product.default_code || 'Sans référence'"/><t t-call="order_creation_process.product_stock"/></div>
                                 </div>
                                 <div class="o_order_creator__quantity">
                                     <button type="button" t-on-click="() => this.removeItem(product)" t-att-aria-label="'Retirer ' + product.name">−</button>
@@ -65,6 +65,7 @@
                     <section class="o_order_creator__card o_order_creator__step_panel" t-att-class="state.stepDirection === 'back' ? 'o_order_creator__step_panel--back' : ''" t-if="state.step === 3">
                         <h2>Informations du client</h2>
                         <p>La commande sera enregistrée en brouillon, sans confirmation.</p>
+                        <p>Si le numéro existe déjà, les nouvelles informations remplacent celles du client pour toutes ses commandes.</p>
                         <label class="o_order_creator__label" for="order-amount">Montant total</label>
                         <input id="order-amount" class="o_order_creator__input" type="number" min="0" step="0.01" t-model="state.amount" placeholder="0,00"/>
                         <t t-set="customer" t-value="state.customer"/>
@@ -87,7 +88,10 @@
                         <div class="o_order_creator__row" t-foreach="state.orders" t-as="order" t-key="order.id">
                             <div class="o_order_creator__order_summary">
                                 <div><strong t-esc="order.name"/><small><t t-esc="order.client_name"/> · <t t-esc="order.date"/> · <t t-esc="order.amount"/></small></div>
-                                <span t-att-class="'o_order_creator__badge ' + this.stateClass(order.state)" t-esc="order.state_label"/>
+                                <div class="o_order_creator__order_badges">
+                                    <span t-if="order.out_of_stock" class="o_order_creator__badge o_order_creator__badge--danger">Rupture de stock</span>
+                                    <span t-att-class="'o_order_creator__badge ' + this.stateClass(order.state)" t-esc="order.state_label"/>
+                                </div>
                             </div>
                             <div class="o_order_creator__row_actions">
                                 <button type="button" class="o_order_creator__secondary" t-if="order.state === 'draft' &amp;&amp; order.client_name" t-on-click="() => this.editOrder(order)">Modifier le client</button>
@@ -131,7 +135,7 @@
                         <div class="o_order_creator__row" t-foreach="state.products" t-as="product" t-key="product.id">
                             <div class="o_order_creator__product">
                                 <span class="o_order_creator__product_image"><i class="fa fa-picture-o" aria-hidden="true"/><img t-att-src="'/web/image/product.product/' + product.id + '/image_128'" alt="" loading="lazy" t-on-error="onProductImageError"/></span>
-                                <div><strong t-esc="product.name"/><small t-esc="product.default_code || 'Sans référence'"/></div>
+                                <div><strong t-esc="product.name"/><small t-esc="product.default_code || 'Sans référence'"/><t t-call="order_creation_process.product_stock"/></div>
                             </div>
                             <button type="button" class="o_order_creator__secondary" t-on-click="() => this.addEditProduct(product)"><i class="fa fa-plus"/> Ajouter</button>
                         </div>
@@ -156,6 +160,20 @@
                 </section>
             </div>
         </div>
+    </t>
+    <t t-name="order_creation_process.product_stock">
+        <small t-if="!product.is_storable">Stock non suivi</small>
+        <small t-elif="!product.locations.length">Aucun stock physique en emplacement interne</small>
+        <t t-else="">
+            <details class="o_order_creator__stock">
+                <summary><i class="fa fa-chevron-right" aria-hidden="true"/> Emplacements (<t t-esc="product.locations.length"/>)</summary>
+                <div class="o_order_creator__stock_locations">
+                    <small t-foreach="product.locations" t-as="location" t-key="location.id">
+                        <t t-esc="location.name"/> : <t t-esc="location.quantity"/> en stock
+                    </small>
+                </div>
+            </details>
+        </t>
     </t>
     <t t-name="order_creation_process.customer_fields">
         <div class="o_order_creator__form">

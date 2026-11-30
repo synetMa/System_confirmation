@@ -63,6 +63,19 @@ class TestParcelReservation(TransactionCase):
         self.assertTrue(self._package(2))
         self.assertEqual(package.items_line_ids.quantity, 3)
 
+    def test_failed_order_rolls_back_repeat_customer_update(self):
+        self._package(5)
+        with self.assertRaises(ParcelReservationError):
+            self.env["system.confirmation.colis"].with_user(self.creator).create_draft_order({
+                "client": {
+                    "name": "Changed customer", "phone": self.client.telephone,
+                    "address": "Changed address", "city": self.city.id,
+                },
+                "amount": 10, "items": [{"product_id": self.product.id, "quantity": 1}],
+            })
+        self.assertEqual(self.client.name, "Reservation client")
+        self.assertEqual(self.client.adresse, "Test")
+
     def test_regular_form_lines_and_edits_are_checked(self):
         first = self.env["system.confirmation.colis"].create({
             "origin": self.origin.id,

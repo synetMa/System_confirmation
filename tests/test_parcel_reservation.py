@@ -50,31 +50,39 @@ class TestParcelReservation(TransactionCase):
     def test_cross_channel_reservations_and_release(self):
         package = self._package(3)
         order = self.env["system.confirmation.colis"].browse(self._order(2)["id"])
-        with self.assertRaisesRegex(ParcelReservationError, "déjà réservé"):
-            self._order(1, "0600991144")
-        self.assertFalse(self.env["system.confirmation.client"].search([
+        self.assertFalse(order.out_of_stock)
+        # The creation screen never blocks on stock: the extra order is created and flagged.
+        overflow = self.env["system.confirmation.colis"].browse(
+            self._order(1, "0600991144")["id"]
+        )
+        self.assertTrue(overflow.out_of_stock)
+        self.assertTrue(self.env["system.confirmation.client"].search([
             ("telephone", "=", "0600991144"),
         ]))
         count = self.env["system.confirmation.colis"].search_count([])
         with self.assertRaises(ParcelReservationError):
             self._package(1)
         self.assertEqual(self.env["system.confirmation.colis"].search_count([]), count)
+        overflow.action_cancel()
         order.action_cancel()
         self.assertTrue(self._package(2))
         self.assertEqual(package.items_line_ids.quantity, 3)
 
-    def test_failed_order_rolls_back_repeat_customer_update(self):
+    def test_out_of_stock_order_is_created_and_updates_customer(self):
         self._package(5)
-        with self.assertRaises(ParcelReservationError):
+        order = self.env["system.confirmation.colis"].browse(
             self.env["system.confirmation.colis"].with_user(self.creator).create_draft_order({
                 "client": {
                     "name": "Changed customer", "phone": self.client.telephone,
                     "address": "Changed address", "city": self.city.id,
                 },
                 "amount": 10, "items": [{"product_id": self.product.id, "quantity": 1}],
-            })
-        self.assertEqual(self.client.name, "Reservation client")
-        self.assertEqual(self.client.adresse, "Test")
+            })["id"]
+        )
+        self.assertTrue(order.out_of_stock)
+        self.assertEqual(order.client, self.client)
+        self.assertEqual(self.client.name, "Changed customer")
+        self.assertEqual(self.client.adresse, "Changed address")
 
     def test_regular_form_lines_and_edits_are_checked(self):
         first = self.env["system.confirmation.colis"].create({
@@ -105,6 +113,21 @@ class TestParcelReservation(TransactionCase):
                 ],
             })
         self.assertTrue(self._package(3))
+
+    def test_creator_availability_converts_draft_units_and_releases_archived_drafts(self):
+        self.env["stock.quant"]._update_available_quantity(self.product, self.location, 15)
+        parcel = self.env["system.confirmation.colis"].create({
+            "origin": self.origin.id,
+            "items_line_ids": [(0, 0, {
+                "product_id": self.product.id,
+                "quantity": 1,
+                "uom_id": self.env.ref("uom.product_uom_dozen").id,
+            })],
+        })
+        api = self.env["system.confirmation.colis"].with_user(self.creator)
+        self.assertEqual(api.creation_products("", [self.product.id])[0]["available_quantity"], 8)
+        parcel.sudo().write({"active": False})
+        self.assertEqual(api.creation_products("", [self.product.id])[0]["available_quantity"], 20)
 
     def test_archiving_releases_and_unarchiving_rechecks(self):
         first = self._package(5)

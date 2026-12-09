@@ -14,7 +14,9 @@
                 <field name="create_date" />
                 <field name="name" />
                 <field name="origin" />
+                <field name="done_by_id" optional="hide" />
                 <field name="client" />
+                <field name="client_telephone" />
                 <field name="client_adresse" />
                 <field name="client_ville" />
                 <field name="colis_state"
@@ -186,6 +188,7 @@
                         <group>
                             <field name="name" />
                             <field name="origin" />
+                            <field name="done_by_id" />
                             <field name="client" />
                             <field name="client_adresse" />
                             <field name="client_ville" />
@@ -307,9 +310,11 @@
                type="xml">
             <search string="Rechercher un colis">
                 <field name="name" />
-                <field name="client"
-                       string="Client" />
+                <field name="client_telephone"
+                       string="Client / téléphone"
+                       filter_domain="['|', ('client.name', 'ilike', self), ('client_telephone', 'ilike', self)]" />
                 <field name="origin" />
+                <field name="done_by_id" />
                 <field name="date" />
                 <filter name="filter_draft"
                         string="Quicklivraison : Brouillon"
@@ -368,9 +373,12 @@
                     <filter name="group_origin"
                             string="Origine"
                             context="{'group_by': 'origin'}" />
+                    <filter name="group_done_by"
+                            string="Done by"
+                            context="{'group_by': 'done_by_id'}" />
                     <filter name="group_date"
-                            string="Date"
-                            context="{'group_by': 'date'}" />
+                            string="Date de création"
+                            context="{'group_by': 'create_date'}" />
                 </group>
             </search>
         </field>

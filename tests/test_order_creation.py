@@ -34,6 +34,7 @@ class TestOrderCreation(TransactionCase):
         order = self.create_order()
         self.assertEqual(order.origin, self.origin)
         self.assertEqual(order.colis_state, "draft")
+        self.assertEqual(order.done_by_id, self.creator)
         self.assertEqual(order.items_line_ids.product_id, self.product)
         self.assertEqual(order.items_line_ids.quantity, 2)
         api = self.env["system.confirmation.colis"].with_user(self.creator)
@@ -78,6 +79,7 @@ class TestOrderCreation(TransactionCase):
         order = self.env["system.confirmation.colis"].browse(result["id"])
         self.assertEqual(order.origin, self.origin)
         self.assertEqual(order.colis_state, "draft")
+        self.assertEqual(order.done_by_id, viewer)
         original = api.creation_order_lines(order.id)
         api.update_draft_products(order.id, [dict(original[0], quantity=3)], original, 125, 100)
         api.update_draft_customer(order.id, dict(self.customer, address="Viewer address"))
@@ -122,6 +124,64 @@ class TestOrderCreation(TransactionCase):
         self.assertTrue(item["out_of_stock"])
         self.assertEqual(item["state"], "draft")
 
+    def _stocked_product(self, quantity):
+        product = self.env["product.product"].create({
+            "name": "Stocked creator product", "sale_ok": True,
+            "type": "consu", "is_storable": True,
+        })
+        location = self.env.ref("stock.stock_location_stock")
+        if quantity:
+            self.env["stock.quant"]._update_available_quantity(product, location, quantity)
+        self.env["ir.config_parameter"].sudo().set_param(
+            "system_confirmation.location_id", str(location.id)
+        )
+        return product
+
+    def _create_stocked_order(self, product, quantity):
+        result = self.env["system.confirmation.colis"].with_user(self.creator).create_draft_order({
+            "client": self.customer, "amount": 100,
+            "items": [{"product_id": product.id, "quantity": quantity}],
+        })
+        return self.env["system.confirmation.colis"].browse(result["id"])
+
+    def test_order_without_stock_is_created_and_flagged(self):
+        product = self._stocked_product(0)
+        order = self._create_stocked_order(product, 3)
+        self.assertEqual(order.colis_state, "draft")
+        self.assertEqual(order.items_line_ids.quantity, 3)
+        self.assertTrue(order.out_of_stock)
+        self.assertTrue(order.message_ids.filtered(
+            lambda message: "out of stock" in (message.body or "")
+        ))
+        item = next(
+            item for item in self.env["system.confirmation.colis"]
+            .with_user(self.creator).creation_orders()["orders"]
+            if item["id"] == order.id
+        )
+        self.assertTrue(item["out_of_stock"])
+        # An out of stock order stays a draft until the stock is replenished.
+        with self.assertRaisesRegex(UserError, "out of stock"):
+            order._validate_for_confirmation()
+
+    def test_order_with_stock_is_not_flagged(self):
+        product = self._stocked_product(10)
+        self.assertFalse(self._create_stocked_order(product, 3).out_of_stock)
+        self.assertFalse(self._create_stocked_order(product, 3).out_of_stock)
+        # The other drafts hold the shipping stock, so the next order is flagged.
+        self.assertTrue(self._create_stocked_order(product, 5).out_of_stock)
+
+    def test_editing_products_updates_the_out_of_stock_flag(self):
+        product = self._stocked_product(2)
+        order = self._create_stocked_order(product, 5)
+        self.assertTrue(order.out_of_stock)
+        api = self.env["system.confirmation.colis"].with_user(self.creator)
+        original = api.creation_order_lines(order.id)
+        api.update_draft_products(order.id, [dict(original[0], quantity=1)], original)
+        self.assertFalse(order.out_of_stock)
+        original = api.creation_order_lines(order.id)
+        api.update_draft_products(order.id, [dict(original[0], quantity=4)], original)
+        self.assertTrue(order.out_of_stock)
+
     def test_confirmed_and_shared_customers_are_protected(self):
         order = self.create_order()
         api = self.env["system.confirmation.colis"].with_user(self.creator)
@@ -147,6 +207,17 @@ class TestOrderCreation(TransactionCase):
         self.assertFalse(self.env["system.confirmation.client"].search([
             ("telephone", "=", self.customer["phone"])
         ]))
+
+    def test_create_order_with_high_quantity(self):
+        product = self.env["product.product"].create({
+            "name": "Bulk service", "type": "service", "sale_ok": True,
+        })
+        result = self.env["system.confirmation.colis"].with_user(self.creator).create_draft_order({
+            "client": self.customer, "amount": 10,
+            "items": [{"product_id": product.id, "quantity": 240}],
+        })
+        order = self.env["system.confirmation.colis"].browse(result["id"])
+        self.assertEqual(order.items_line_ids.quantity, 240)
 
     def test_repeat_customer_is_updated_and_reused(self):
         first = self.create_order()
@@ -183,7 +254,7 @@ class TestOrderCreation(TransactionCase):
         self.assertEqual(client.adresse, "Updated address")
         self.assertFalse(client.active)
 
-    def test_product_location_stock_excludes_transit_and_other_companies(self):
+    def test_product_availability_by_location_and_shipping_reservations(self):
         product = self.env["product.product"].create({
             "name": "Location stock test", "sale_ok": True, "is_storable": True,
         })
@@ -207,14 +278,57 @@ class TestOrderCreation(TransactionCase):
         quant._update_available_quantity(product, transit, 7)
         quant.with_company(other_company)._update_available_quantity(product, foreign, 9)
         quant._update_reserved_quantity(product, stock, 2)
-        result = self.env["system.confirmation.colis"].with_user(self.creator).creation_products(
-            "Location stock test"
+        quant._update_reserved_quantity(product, other_stock, 1)
+        self.env["ir.config_parameter"].sudo().set_param(
+            "system_confirmation.location_id", str(stock.id)
         )
-        item = next(item for item in result if item["id"] == product.id)
-        self.assertEqual(
-            {location["id"]: location["quantity"] for location in item["locations"]},
-            {stock.id: 5, other_stock.id: 3},
-        )
+        parcel = self.env["system.confirmation.colis"].create({
+            "origin": self.other_origin.id,
+            "items_line_ids": [(0, 0, {"product_id": product.id, "quantity": 2})],
+        })
+        api = self.env["system.confirmation.colis"].with_user(self.creator)
+
+        def item():
+            return next(item for item in api.creation_products("Location stock test")
+                        if item["id"] == product.id)
+
+        result = item()
+        self.assertEqual(result["available_quantity"], 1)
+        by_location = {entry["id"]: entry for entry in result["locations"]}
+        self.assertEqual(set(by_location), {stock.id, other_stock.id})
+        self.assertEqual(by_location[stock.id]["quantity"], 1)
+        self.assertTrue(by_location[stock.id]["is_shipping"])
+        self.assertEqual(by_location[other_stock.id]["quantity"], 2)
+        self.assertFalse(by_location[other_stock.id]["is_shipping"])
+        selected = api.creation_products("", [product.id])[0]
+        self.assertEqual(selected["available_quantity"], 1)
+        self.assertEqual(selected["locations"], result["locations"])
+        parcel.action_cancel()
+        self.assertEqual(item()["available_quantity"], 3)
+        self.assertEqual(item()["locations"][0]["quantity"], 3)
+        quant._update_available_quantity(product, stock, -5)
+        self.assertEqual(item()["available_quantity"], 0)
+        self.assertEqual(item()["locations"][0]["quantity"], 0)
+
+    def test_product_availability_handles_missing_location_and_untracked_products(self):
+        self.env["ir.config_parameter"].sudo().set_param("system_confirmation.location_id", "")
+        tracked = self.env["product.product"].create({
+            "name": "Unavailable location product", "sale_ok": True, "is_storable": True,
+        })
+        stock = self.env.ref("stock.stock_location_stock")
+        self.env["stock.quant"]._update_available_quantity(tracked, stock, 4)
+        self.env["stock.quant"]._update_reserved_quantity(tracked, stock, 1)
+        api = self.env["system.confirmation.colis"].with_user(self.creator)
+        items = api.creation_products("", [tracked.id, self.product.id])
+        by_id = {item["id"]: item for item in items}
+        self.assertTrue(by_id[tracked.id]["is_storable"])
+        self.assertIsNone(by_id[tracked.id]["available_quantity"])
+        locations = {entry["id"]: entry for entry in by_id[tracked.id]["locations"]}
+        self.assertEqual(locations[stock.id]["quantity"], 3)
+        self.assertFalse(locations[stock.id]["is_shipping"])
+        self.assertFalse(by_id[self.product.id]["is_storable"])
+        self.assertIsNone(by_id[self.product.id]["available_quantity"])
+        self.assertFalse(by_id[self.product.id]["locations"])
 
     def test_edit_draft_products_and_audit(self):
         order = self.create_order()

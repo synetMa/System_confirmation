@@ -3,6 +3,7 @@ import math
 from markupsafe import Markup, escape
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
+from odoo.tools import float_compare
 
 
 CREATOR_GROUP = "system_confirmation.group_order_creator"
@@ -31,38 +32,136 @@ class OrderCreation(models.Model):
         }
 
     @api.model
-    def creation_products(self, query=""):
+    def creation_products(self, query="", product_ids=None):
         self._check_order_creator_access()
         query = (query or "").strip()[:100]
         domain = [("sale_ok", "=", True)]
         if query:
             domain += ["|", ("name", "ilike", query), ("default_code", "ilike", query)]
+        if product_ids is not None:
+            if not isinstance(product_ids, list) or len(product_ids) > 100:
+                raise UserError(_("Invalid product list."))
+            try:
+                product_ids = [int(product_id) for product_id in product_ids]
+            except (TypeError, ValueError):
+                raise UserError(_("Invalid product list."))
+            domain.append(("id", "in", product_ids))
         products = self.env["product.product"].sudo().search_read(
-            domain, ["name", "default_code", "is_storable"], limit=30, order="name"
+            domain, ["name", "default_code", "is_storable", "list_price"],
+            limit=100 if product_ids is not None else 30, order="name",
         )
-        stock_by_product = {product["id"]: [] for product in products}
-        if products:
-            groups = self.env["stock.quant"].sudo()._read_group(
+        tracked_ids = [product["id"] for product in products if product["is_storable"]]
+        location = self._get_stock_location()
+        reserved = dict.fromkeys(tracked_ids, 0.0)
+        if tracked_ids and location:
+            lines = self.env["system.confirmation.colis.lines"].sudo().search([
+                ("product_id", "in", tracked_ids),
+                ("colis_id.active", "=", True),
+                ("colis_id.colis_state", "=", "draft"),
+            ])
+            for line in lines:
+                reserved[line.product_id.id] += line.uom_id._compute_quantity(
+                    line.quantity, line.product_id.uom_id
+                )
+        quant = self.env["stock.quant"].sudo().with_company(self.env.company)
+        product_records = self.env["product.product"].sudo().browse(tracked_ids)
+        available = {
+            product.id: max(
+                0.0,
+                quant._get_available_quantity(product, location, strict=True)
+                - reserved[product.id],
+            )
+            for product in product_records
+        } if location else {}
+        locations_by_product = {product_id: {} for product_id in tracked_ids}
+        if tracked_ids:
+            groups = quant._read_group(
                 [
-                    ("product_id", "in", list(stock_by_product)),
+                    ("product_id", "in", tracked_ids),
                     ("location_id.usage", "=", "internal"),
                     ("company_id", "in", [False, self.env.company.id]),
                 ],
                 ["product_id", "location_id"],
                 ["quantity:sum"],
             )
-            for product, location, quantity in groups:
-                if quantity > 0:
-                    stock_by_product[product.id].append({
+            for product, stock_location, unused_quantity in groups:
+                quantity = (
+                    available[product.id]
+                    if location and stock_location == location
+                    else max(0.0, quant._get_available_quantity(product, stock_location, strict=True))
+                )
+                locations_by_product[product.id][stock_location.id] = {
+                    "id": stock_location.id,
+                    "name": stock_location.complete_name,
+                    "quantity": quantity,
+                    "is_shipping": bool(location and stock_location == location),
+                }
+            if location:
+                for product in product_records:
+                    locations_by_product[product.id][location.id] = {
                         "id": location.id,
                         "name": location.complete_name,
-                        "quantity": quantity,
-                    })
+                        "quantity": available[product.id],
+                        "is_shipping": True,
+                    }
         for product in products:
+            product["available_quantity"] = available.get(product["id"])
             product["locations"] = sorted(
-                stock_by_product[product["id"]], key=lambda location: location["name"]
+                locations_by_product.get(product["id"], {}).values(),
+                key=lambda item: (not item["is_shipping"], item["name"]),
             )
         return products
+
+    @api.model
+    def _creation_stock_shortage(self, demands, exclude_order=None):
+        """Tell whether ordered quantities exceed the available shipping stock.
+
+        ``demands`` maps product ids to quantities already expressed in the
+        product's unit of measure. Draft orders hold the shipping stock, so
+        their own lines are subtracted too, except ``exclude_order`` which is
+        the order being built or edited. Products without tracked stock never
+        count as a shortage, and a missing shipping location is not one either:
+        that configuration problem is reported by the interface itself.
+        """
+        if not demands:
+            return False
+        products = (
+            self.env["product.product"]
+            .sudo()
+            .browse(sorted({int(product_id) for product_id in demands}))
+            .filtered("is_storable")
+        )
+        location = self._get_stock_location()
+        if not products or not location:
+            return False
+        domain = [
+            ("product_id", "in", products.ids),
+            ("colis_id.active", "=", True),
+            ("colis_id.colis_state", "=", "draft"),
+        ]
+        if exclude_order:
+            domain.append(("colis_id", "!=", exclude_order.id))
+        reserved = dict.fromkeys(products.ids, 0.0)
+        lines = self.env["system.confirmation.colis.lines"].sudo().search(domain)
+        for line in lines:
+            product_id = line.product_id.id
+            if product_id in reserved:
+                reserved[product_id] += line.uom_id._compute_quantity(
+                    line.quantity, line.product_id.uom_id
+                )
+        quant = self.env["stock.quant"].sudo().with_company(self.env.company)
+        for product in products:
+            available = (
+                quant._get_available_quantity(product, location, strict=True)
+                - reserved[product.id]
+            )
+            if float_compare(
+                available,
+                demands[product.id],
+                precision_rounding=product.uom_id.rounding,
+            ) < 0:
+                return True
+        return False
 
     @api.model
     def creation_orders(self, offset=0):
@@ -87,6 +186,20 @@ class OrderCreation(models.Model):
             "client_city": order.client.ville.id or False,
             "date": fields.Date.to_string(order.date),
         } for order in orders[:50]]}
+
+    @api.model
+    def creation_customer_match(self, phone):
+        """Tell the order screen whether a typed phone already has a customer."""
+        self._check_order_creator_access()
+        phone = str(phone or "").strip()
+        if not phone:
+            return False
+        return bool(
+            self.env["system.confirmation.client"]
+            .sudo()
+            .with_context(active_test=False)
+            .search([("telephone", "=", phone)], limit=1)
+        )
 
     @api.model
     def _creation_client_values(self, data):
@@ -129,6 +242,7 @@ class OrderCreation(models.Model):
         if not isinstance(items, list) or not items or len(items) > 100:
             raise UserError(_("Select at least one product."))
         lines = []
+        demands = {}
         for item in items:
             try:
                 product_id = int(item.get("product_id"))
@@ -139,12 +253,22 @@ class OrderCreation(models.Model):
             if not product or not product.active or not product.sale_ok or not math.isfinite(qty) or qty <= 0:
                 raise UserError(_("Invalid product or quantity."))
             lines.append((0, 0, {"product_id": product.id, "quantity": qty}))
+            demands[product.id] = demands.get(product.id, 0.0) + qty
         client = self._creation_find_client(values, update_existing=True)
-        order = self.sudo().create({
+        # An order can always be created; when the stock does not cover the
+        # quantities it is flagged so it cannot be confirmed before restock.
+        out_of_stock = self._creation_stock_shortage(demands)
+        order = self.sudo().with_context(allow_out_of_stock=True).create({
             "origin": origin.id, "client": client.id, "amount": amount,
             "shipping_cost": 35.0,
             "items_line_ids": lines,
+            "out_of_stock": out_of_stock,
         })
+        if out_of_stock:
+            order.message_post(
+                body=_("Created out of stock: the available quantity is lower than the ordered quantity."),
+                subtype_xmlid="mail.mt_note",
+            )
         return {"id": order.id, "name": order.name}
 
     @api.model
@@ -169,6 +293,7 @@ class OrderCreation(models.Model):
             "name": line.product_id.display_name,
             "default_code": line.product_reference or "",
             "quantity": line.quantity,
+            "price": line.online_price,
         } for line in order.items_line_ids]
 
     def _update_draft_amount(self, amount, original):
@@ -245,7 +370,24 @@ class OrderCreation(models.Model):
         lines.browse(list(set(current) - kept_ids)).unlink()
         if additions:
             lines.create(additions)
-        return True
+        order.invalidate_recordset(["items_line_ids"])
+        demands = {}
+        for line in order.items_line_ids:
+            demands[line.product_id.id] = demands.get(line.product_id.id, 0.0) + (
+                line.uom_id._compute_quantity(line.quantity, line.product_id.uom_id)
+            )
+        out_of_stock = self._creation_stock_shortage(demands, exclude_order=order)
+        if order.out_of_stock != out_of_stock:
+            order.write({"out_of_stock": out_of_stock})
+            order.message_post(
+                body=(
+                    _("The order is now marked out of stock.")
+                    if out_of_stock
+                    else _("The order is covered by stock again and can be confirmed.")
+                ),
+                subtype_xmlid="mail.mt_note",
+            )
+        return {"out_of_stock": order.out_of_stock}
 
     @api.model
     def update_draft_customer(self, order_id, data):

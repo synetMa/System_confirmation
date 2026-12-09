@@ -3,13 +3,13 @@
     <t t-name="order_creation_process.main_view">
         <div class="o_order_creator">
             <div class="o_order_creator__inner">
+                <div class="o_order_creator__sr_only" role="status" aria-live="polite" t-esc="state.ariaMessage"/>
                 <div class="o_order_creator__heading">
                     <div class="o_order_creator__heading_content">
                         <div class="o_order_creator__heading_top">
                             <div class="o_order_creator__eyebrow"><span class="o_order_creator__brand_icon"><i class="fa fa-cube" aria-hidden="true"/></span> SYSTEM CONFIRMATION</div>
-                            <button type="button" class="o_order_creator__navigation" t-on-click="toggleNavigation" t-att-aria-pressed="state.navigationVisible ? 'true' : 'false'">
+                            <button type="button" class="o_order_creator__navigation" t-on-click="toggleNavigation" t-att-aria-pressed="state.navigationVisible ? 'true' : 'false'" aria-label="Menu Odoo" t-att-title="state.navigationVisible ? 'Masquer le menu Odoo' : 'Afficher le menu Odoo'">
                                 <i class="fa fa-bars" aria-hidden="true"/>
-                                <!-- <t t-esc="state.navigationVisible ? 'Masquer le menu' : 'Menu Odoo'"/> -->
                             </button>
                         </div>
                         <h1 style="color: white;">Commandes</h1>
@@ -18,7 +18,7 @@
                     <span class="o_order_creator__origin"><i class="fa fa-map-marker"/> <t t-esc="state.origin || 'Origine non définie'"/></span>
                 </div>
                 <nav class="o_order_creator__tabs" aria-label="Commandes">
-                    <button type="button" t-att-class="state.tab === 'create' ? 'active' : ''" t-on-click="showCreate"><i class="fa fa-plus-circle" aria-hidden="true"/> Créer</button>
+                    <button type="button" t-att-class="state.tab === 'create' ? 'active' : ''" t-on-click="showCreate"><i class="fa fa-plus-circle" aria-hidden="true"/> Créer<span t-if="state.cart.length" class="o_order_creator__tab_count"><t t-esc="state.cart.length"/></span></button>
                     <button type="button" t-att-class="state.tab !== 'create' ? 'active' : ''" t-on-click="showOrders"><i class="fa fa-cubes" aria-hidden="true"/> Mes colis</button>
                 </nav>
 
@@ -30,34 +30,41 @@
                     </div>
                     <section class="o_order_creator__card o_order_creator__step_panel" t-att-class="state.stepDirection === 'back' ? 'o_order_creator__step_panel--back' : ''" t-if="state.step === 1">
                         <h2>Choisir les produits</h2>
-                        <p>Recherchez un produit par nom ou référence. Le stock physique affiché exclut le transit ; les réservations et le lieu d'expédition configuré peuvent limiter la quantité commandable.</p>
+                        <p>Recherchez un produit par nom ou référence. Les quantités tiennent compte des réservations ; seules celles de l'emplacement d'expédition peuvent être commandées. Un produit en rupture peut être ajouté : la commande sera alors créée en rupture de stock.</p>
                         <label class="o_order_creator__label" for="order-product-search">Rechercher</label>
-                        <input id="order-product-search" class="o_order_creator__input" type="search" placeholder="Nom ou référence du produit" t-att-value="state.query" t-on-input="onSearch"/>
+                        <input id="order-product-search" class="o_order_creator__input" type="search" placeholder="Nom ou référence du produit" t-att-value="state.query" t-on-input="onSearch" t-on-keydown="onSearchKeydown"/>
+                        <p class="o_order_creator__search_meta" t-if="state.loading">Chargement…</p>
+                        <p class="o_order_creator__search_meta" t-elif="state.searching">Recherche en cours…</p>
+                        <p class="o_order_creator__search_meta" t-elif="state.products.length"><t t-esc="state.products.length"/> résultat(s)</p>
                         <div class="o_order_creator__list">
                             <div class="o_order_creator__row" t-foreach="state.products" t-as="product" t-key="product.id">
                                 <div class="o_order_creator__product">
                                     <span class="o_order_creator__product_image"><i class="fa fa-picture-o" aria-hidden="true"/><img t-att-src="'/web/image/product.product/' + product.id + '/image_128'" alt="" loading="lazy" t-on-error="onProductImageError"/></span>
                                     <div><strong t-esc="product.name"/><small t-esc="product.default_code || 'Sans référence'"/><t t-call="order_creation_process.product_stock"/></div>
                                 </div>
+                                <span t-if="this.cartQuantity(product.id)" class="o_order_creator__cart_flag">Dans le panier · <t t-esc="this.cartQuantity(product.id)"/></span>
                                 <button type="button" class="o_order_creator__secondary" t-on-click="() => this.addItem(product)"><i class="fa fa-plus"/> Ajouter</button>
                             </div>
-                            <p t-if="!state.products.length" class="o_order_creator__empty">Aucun produit trouvé.</p>
+                            <p t-if="!state.products.length &amp;&amp; !state.loading &amp;&amp; !state.searching" class="o_order_creator__empty">Aucun produit trouvé. Essayez un autre nom ou référence.</p>
                         </div>
                     </section>
                     <section class="o_order_creator__card o_order_creator__step_panel" t-att-class="state.stepDirection === 'back' ? 'o_order_creator__step_panel--back' : ''" t-if="state.step === 2">
                         <h2>Votre panier</h2>
                         <p>Vérifiez les quantités avant de continuer.</p>
+                        <p t-if="this.anyStockWarning()" class="o_order_creator__field_warn"><i class="fa fa-exclamation-triangle" aria-hidden="true"/> Certains produits sont en rupture de stock : la commande sera créée en rupture de stock.</p>
                         <div class="o_order_creator__list">
-                            <div class="o_order_creator__row" t-foreach="state.cart" t-as="product" t-key="product.id">
+                            <div class="o_order_creator__row" t-foreach="state.cart" t-as="product" t-key="product.id" t-att-class="product.stockError ? 'o_order_creator__row--error' : (product.stockWarning ? 'o_order_creator__row--warn' : '')">
                                 <div class="o_order_creator__product">
                                     <span class="o_order_creator__product_image"><i class="fa fa-picture-o" aria-hidden="true"/><img t-att-src="'/web/image/product.product/' + product.id + '/image_128'" alt="" loading="lazy" t-on-error="onProductImageError"/></span>
                                     <div><strong t-esc="product.name"/><small t-esc="product.default_code || 'Sans référence'"/><t t-call="order_creation_process.product_stock"/></div>
                                 </div>
                                 <div class="o_order_creator__quantity">
                                     <button type="button" t-on-click="() => this.removeItem(product)" t-att-aria-label="'Retirer ' + product.name">−</button>
-                                    <span t-esc="product.quantity"/>
+                                    <input type="number" class="o_order_creator__quantity_input" min="0.001" step="0.001" t-att-aria-label="'Quantité de ' + product.name" t-model="product.quantity" t-on-input="() => this.clearStockError(product)"/>
                                     <button type="button" t-on-click="() => this.addItem(product)" t-att-aria-label="'Ajouter ' + product.name">+</button>
                                 </div>
+                                <small t-if="product.stockError" class="o_order_creator__field_error" t-esc="product.stockError"/>
+                                <small t-if="product.stockWarning" class="o_order_creator__field_warn" t-esc="product.stockWarning"/>
                             </div>
                             <p t-if="!state.cart.length" class="o_order_creator__empty">Votre panier est vide.</p>
                         </div>
@@ -65,9 +72,22 @@
                     <section class="o_order_creator__card o_order_creator__step_panel" t-att-class="state.stepDirection === 'back' ? 'o_order_creator__step_panel--back' : ''" t-if="state.step === 3">
                         <h2>Informations du client</h2>
                         <p>La commande sera enregistrée en brouillon, sans confirmation.</p>
-                        <p>Si le numéro existe déjà, les nouvelles informations remplacent celles du client pour toutes ses commandes.</p>
+                        <p t-if="state.customerExists">Si le numéro existe déjà, les nouvelles informations remplacent celles du client pour toutes ses commandes.</p>
+                        <div class="o_order_creator__cart_summary" t-if="state.cart.length">
+                            <h3>Récapitulatif du panier</h3>
+                            <ul>
+                                <li t-foreach="state.cart" t-as="line" t-key="line.id">
+                                    <span><t t-esc="line.name"/> × <t t-esc="line.quantity"/></span>
+                                    <b t-esc="this.lineTotal(line).toFixed(2)"/>
+                                </li>
+                            </ul>
+                            <p class="o_order_creator__cart_total"><span>Total panier</span><b t-esc="this.cartTotal().toFixed(2)"/></p>
+                        </div>
+                        <p t-if="this.anyStockWarning()" class="o_order_creator__field_warn"><i class="fa fa-exclamation-triangle" aria-hidden="true"/> Ce colis sera créé en rupture de stock : il ne pourra pas être confirmé tant que le stock n'est pas réapprovisionné.</p>
                         <label class="o_order_creator__label" for="order-amount">Montant total</label>
-                        <input id="order-amount" class="o_order_creator__input" type="number" min="0" step="0.01" t-model="state.amount" placeholder="0,00"/>
+                        <input id="order-amount" class="o_order_creator__input" type="number" min="0" step="0.01" t-model="state.amount" t-on-input="onAmountInput" t-att-aria-invalid="state.errors.amount ? 'true' : 'false'" placeholder="0,00"/>
+                        <small t-if="state.errors.amount" class="o_order_creator__field_error" t-esc="state.errors.amount"/>
+                        <small t-if="this.amountDiverges()" class="o_order_creator__field_warn">Le montant saisi diffère du total du panier.</small>
                         <t t-set="customer" t-value="state.customer"/>
                         <t t-call="order_creation_process.customer_fields"/>
                     </section>
@@ -76,7 +96,7 @@
                         <span class="o_order_creator__step_hint">Étape <t t-esc="state.step"/> / 3</span>
                         <span class="o_order_creator__spacer"/>
                         <span class="o_order_creator__hint"><t t-esc="state.cart.length"/> produit(s) sélectionné(s)</span>
-                        <button type="button" class="o_order_creator__primary" t-if="state.step &lt; 3" t-on-click="nextStep">Continuer <i class="fa fa-arrow-right"/></button>
+                        <button type="button" class="o_order_creator__primary" t-if="state.step &lt; 3" t-att-disabled="state.busy" t-on-click="nextStep">Continuer <i class="fa fa-arrow-right"/></button>
                         <button type="button" class="o_order_creator__primary" t-if="state.step === 3" t-att-disabled="state.busy" t-on-click="createOrder">Créer le brouillon</button>
                     </div>
                 </t>
@@ -85,6 +105,7 @@
                     <h2>Mes colis</h2>
                     <p>Les colis de votre origine. Seuls les brouillons sont modifiables.</p>
                     <div class="o_order_creator__list">
+                        <p t-if="state.loading" class="o_order_creator__empty">Chargement des colis…</p>
                         <div class="o_order_creator__row" t-foreach="state.orders" t-as="order" t-key="order.id">
                             <div class="o_order_creator__order_summary">
                                 <div><strong t-esc="order.name"/><small><t t-esc="order.client_name"/> · <t t-esc="order.date"/> · <t t-esc="order.amount"/></small></div>
@@ -98,7 +119,7 @@
                                 <button type="button" class="o_order_creator__secondary" t-if="order.state === 'draft'" t-att-disabled="state.busy" t-on-click="() => this.editProducts(order)">Modifier les produits</button>
                             </div>
                         </div>
-                        <p t-if="!state.orders.length" class="o_order_creator__empty">Aucun colis pour cette origine.</p>
+                        <p t-if="!state.orders.length &amp;&amp; !state.loading" class="o_order_creator__empty">Aucun colis pour cette origine.</p>
                     </div>
                     <div class="o_order_creator__footer" t-if="state.page > 0 || state.hasMore">
                         <button type="button" class="o_order_creator__secondary" t-att-disabled="state.page === 0" t-on-click="() => this.changePage(-1)">Précédent</button>
@@ -130,7 +151,9 @@
                     </div>
                     <h2 class="o_order_creator__section_title">Ajouter un produit</h2>
                     <label class="o_order_creator__label" for="edit-product-search">Rechercher par nom ou référence</label>
-                    <input id="edit-product-search" class="o_order_creator__input" type="search" placeholder="Nom ou référence du produit" t-att-value="state.query" t-on-input="onSearch"/>
+                    <input id="edit-product-search" class="o_order_creator__input" type="search" placeholder="Nom ou référence du produit" t-att-value="state.query" t-on-input="onSearch" t-on-keydown="onSearchKeydown"/>
+                    <p class="o_order_creator__search_meta" t-if="state.searching">Recherche en cours…</p>
+                    <p class="o_order_creator__search_meta" t-elif="state.products.length"><t t-esc="state.products.length"/> résultat(s)</p>
                     <div class="o_order_creator__list">
                         <div class="o_order_creator__row" t-foreach="state.products" t-as="product" t-key="product.id">
                             <div class="o_order_creator__product">
@@ -139,7 +162,7 @@
                             </div>
                             <button type="button" class="o_order_creator__secondary" t-on-click="() => this.addEditProduct(product)"><i class="fa fa-plus"/> Ajouter</button>
                         </div>
-                        <p t-if="!state.products.length" class="o_order_creator__empty">Aucun produit trouvé.</p>
+                        <p t-if="!state.products.length &amp;&amp; !state.searching" class="o_order_creator__empty">Aucun produit trouvé. Essayez un autre nom ou référence.</p>
                     </div>
                     <div class="o_order_creator__footer o_order_creator__footer--floating">
                         <button type="button" class="o_order_creator__secondary" t-att-disabled="state.busy" t-on-click="cancelEdit">Annuler</button>
@@ -163,13 +186,15 @@
     </t>
     <t t-name="order_creation_process.product_stock">
         <small t-if="!product.is_storable">Stock non suivi</small>
-        <small t-elif="!product.locations.length">Aucun stock physique en emplacement interne</small>
         <t t-else="">
-            <details class="o_order_creator__stock">
+            <small t-if="product.available_quantity === null">Emplacement d'expédition non configuré</small>
+            <small t-else="">Disponible pour commande : <t t-esc="product.available_quantity"/></small>
+            <details t-if="product.locations.length" class="o_order_creator__stock">
                 <summary><i class="fa fa-chevron-right" aria-hidden="true"/> Emplacements (<t t-esc="product.locations.length"/>)</summary>
                 <div class="o_order_creator__stock_locations">
                     <small t-foreach="product.locations" t-as="location" t-key="location.id">
-                        <t t-esc="location.name"/> : <t t-esc="location.quantity"/> en stock
+                        <t t-esc="location.name"/> : <t t-esc="location.quantity"/> disponible
+                        <t t-if="location.is_shipping"> (expédition)</t>
                     </small>
                 </div>
             </details>
@@ -177,20 +202,21 @@
     </t>
     <t t-name="order_creation_process.customer_fields">
         <div class="o_order_creator__form">
-            <div><label class="o_order_creator__label" for="order-client-name">Nom du client</label><input id="order-client-name" class="o_order_creator__input" type="text" t-model="customer.name" placeholder="Nom complet"/></div>
-            <div><label class="o_order_creator__label" for="order-client-phone">Téléphone</label><input id="order-client-phone" class="o_order_creator__input" type="tel" t-model="customer.phone" placeholder="Numéro de téléphone"/></div>
+            <div><label class="o_order_creator__label" for="order-client-name">Nom du client</label><input id="order-client-name" class="o_order_creator__input" type="text" t-model="customer.name" t-on-input="() => this.clearError('name')" t-att-aria-invalid="state.errors.name ? 'true' : 'false'" placeholder="Nom complet"/><small t-if="state.errors.name" class="o_order_creator__field_error" t-esc="state.errors.name"/></div>
+            <div><label class="o_order_creator__label" for="order-client-phone">Téléphone</label><input id="order-client-phone" class="o_order_creator__input" type="tel" t-model="customer.phone" t-on-input="() => this.clearError('phone')" t-on-change="() => this.checkCustomerMatch(customer)" t-att-aria-invalid="state.errors.phone ? 'true' : 'false'" placeholder="Numéro de téléphone"/><small t-if="state.errors.phone" class="o_order_creator__field_error" t-esc="state.errors.phone"/></div>
             <div><label class="o_order_creator__label" for="order-client-city">Ville</label>
                 <input id="order-client-city" class="o_order_creator__input" type="text"
                     list="order-city-options" placeholder="Rechercher une ville..."
                     t-att-value="customer.cityText" t-on-input="(ev) => this.onCityInput(customer, ev)"
-                    t-att-aria-invalid="customer.cityText &amp;&amp; !customer.city ? 'true' : 'false'"
-                    aria-describedby="order-city-hint"/>
+                    t-att-aria-invalid="(state.errors.city || (customer.cityText &amp;&amp; !customer.city)) ? 'true' : 'false'"
+                    t-att-aria-describedby="state.errors.city ? 'order-city-error order-city-hint' : 'order-city-hint'"/>
                 <datalist id="order-city-options">
                     <option t-foreach="state.cities" t-as="city" t-key="city.id" t-att-value="city.label"/>
                 </datalist>
                 <small id="order-city-hint" class="o_order_creator__field_hint">Choisissez une ville dans les suggestions.</small>
+                <small t-if="state.errors.city" id="order-city-error" class="o_order_creator__field_error" t-esc="state.errors.city"/>
             </div>
-            <div><label class="o_order_creator__label" for="order-client-address">Adresse</label><input id="order-client-address" class="o_order_creator__input" type="text" t-model="customer.address" placeholder="Adresse de livraison"/></div>
+            <div><label class="o_order_creator__label" for="order-client-address">Adresse</label><input id="order-client-address" class="o_order_creator__input" type="text" t-model="customer.address" t-on-input="() => this.clearError('address')" t-att-aria-invalid="state.errors.address ? 'true' : 'false'" placeholder="Adresse de livraison"/><small t-if="state.errors.address" class="o_order_creator__field_error" t-esc="state.errors.address"/></div>
         </div>
     </t>
 </templates>

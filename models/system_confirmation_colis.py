@@ -85,6 +85,9 @@ class ColisConfirmation(models.Model):
         readonly=True,
     )
     client = fields.Many2one("system.confirmation.client", "Client", tracking=True)
+    client_telephone = fields.Char(
+        string="Téléphone", related="client.telephone", store=True, readonly=True, index=True
+    )
 
     message_api = fields.Char("Message de api (QuickLivraison)")
     cost_of_packaging = fields.Float(
@@ -95,6 +98,14 @@ class ColisConfirmation(models.Model):
     )
     origin = fields.Many2one(
         "system.confirmation.origin", required=True, ondelete="restrict", tracking=True
+    )
+    done_by_id = fields.Many2one(
+        "res.users",
+        string="Done by",
+        copy=False,
+        index=True,
+        tracking=True,
+        help="Person responsible for this colis, assigned when it is created.",
     )
 
     items_line_ids = fields.One2many(
@@ -227,6 +238,14 @@ class ColisConfirmation(models.Model):
         compute="_compute_label_color",
         string="Label Color",
     )
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        user_id = self.env.user.id if not self.env.user._is_public() else False
+        default_user_id = self.env.context.get("default_done_by_id", user_id)
+        for vals in vals_list:
+            vals.setdefault("done_by_id", default_user_id)
+        return super().create(vals_list)
 
     @api.depends("delivery_status", "colis_state")
     def _compute_label_color(self):
@@ -840,6 +859,7 @@ class ColisConfirmation(models.Model):
                 "|",
                 ("delivery_status", "=", False),
                 ("delivery_status", "not in", ["Annulee", "Retournee"]),
+                ("out_of_stock", "=" ,False)
             ],
             order="last_sync_attempt asc nulls first, id asc",
             limit=100,

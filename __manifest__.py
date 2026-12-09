@@ -1,6 +1,6 @@
 {
     "name": "System de confirmation",
-    "version": "18.0.2.0.4",
+    "version": "18.0.2.0.5",
     "license": "LGPL-3",
     "category": "Tools",
     "author": "Dozani",

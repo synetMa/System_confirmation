@@ -80,6 +80,71 @@ class TestSystemConfirmation(TransactionCase):
         self.assertTrue(colis.name)
         self.assertTrue(colis.name.startswith("COLIS"))
 
+    def test_done_by_assignment_and_grouping(self):
+        model = self.env["system.confirmation.colis"]
+        first = model.create({"origin": self.origin.id, "colis_state": "delivered"})
+        second = model.create({"origin": self.origin.id, "colis_state": "draft"})
+        self.assertEqual(first.done_by_id, self.env.user)
+        self.assertEqual(second.done_by_id, self.env.user)
+
+        groups = model.read_group(
+            [("id", "in", (first | second).ids), ("colis_state", "=", "delivered")],
+            ["done_by_id"], ["done_by_id"],
+        )
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["done_by_id"][0], self.env.user.id)
+        self.assertEqual(groups[0]["done_by_id_count"], 1)
+
+        list_view = self.env.ref("system_confirmation.system_confirmation_colis_list")
+        column = etree.fromstring(list_view.arch_db).xpath("//list/field[@name='done_by_id']")[0]
+        self.assertEqual(column.get("optional"), "hide")
+        search_view = self.env.ref("system_confirmation.system_confirmation_colis_search")
+        group = etree.fromstring(search_view.arch_db).xpath("//filter[@name='group_done_by']")[0]
+        self.assertEqual(safe_eval(group.get("context"))["group_by"], "done_by_id")
+
+    def test_done_by_explicit_assignment_and_copy(self):
+        model = self.env["system.confirmation.colis"]
+        user = self.env.ref("base.user_admin")
+        colis = model.create({"origin": self.origin.id, "done_by_id": user.id})
+        self.assertEqual(colis.done_by_id, user)
+        self.assertEqual(colis.copy().done_by_id, self.env.user)
+        unassigned = model.create({"origin": self.origin.id, "done_by_id": False})
+        self.assertFalse(unassigned.done_by_id)
+        public = model.with_user(self.env.ref("base.public_user")).sudo().create(
+            {"origin": self.origin.id}
+        )
+        self.assertFalse(public.done_by_id)
+
+    def test_colis_client_phone_and_search(self):
+        colis = self._create_colis()
+        self.assertEqual(colis.client_telephone, self.client.telephone)
+        self.client.telephone = "0622222222"
+        self.assertEqual(colis.client_telephone, "0622222222")
+        view = self.env.ref("system_confirmation.system_confirmation_colis_search")
+        field = etree.fromstring(view.arch_db).xpath("//field[@name='client_telephone']")[0]
+        for term in ("Test Client", "0622222222"):
+            domain = safe_eval(field.get("filter_domain"), {"self": term})
+            self.assertIn(colis, self.env["system.confirmation.colis"].search(domain))
+        list_view = self.env.ref("system_confirmation.system_confirmation_colis_list")
+        self.assertTrue(etree.fromstring(list_view.arch_db).xpath("//list/field[@name='client_telephone']"))
+
+    def test_colis_date_grouping_uses_creation_date(self):
+        first = self.env["system.confirmation.colis"].create({
+            "origin": self.origin.id, "date": "2020-01-01",
+        })
+        second = self.env["system.confirmation.colis"].create({
+            "origin": self.origin.id, "date": "2021-01-01",
+        })
+        view = self.env.ref("system_confirmation.system_confirmation_colis_search")
+        group = etree.fromstring(view.arch_db).xpath("//filter[@name='group_date']")[0]
+        self.assertEqual(safe_eval(group.get("context"))["group_by"], "create_date")
+        list_view = self.env.ref("system_confirmation.system_confirmation_colis_list")
+        self.assertTrue(etree.fromstring(list_view.arch_db).xpath("//list/field[@name='create_date']"))
+        buckets = self.env["system.confirmation.colis"].read_group(
+            [("id", "in", (first | second).ids)], ["create_date"], ["create_date:day"]
+        )
+        self.assertEqual(len(buckets), 1)
+
     def test_amounts_based_on_online_price(self):
         colis = self._create_colis()
         line = colis.items_line_ids

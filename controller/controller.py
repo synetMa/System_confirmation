@@ -1,4 +1,5 @@
 import json
+import hashlib
 import logging
 import re
 import unicodedata
@@ -15,6 +16,84 @@ _logger = logging.getLogger(__name__)
 
 
 class CustomPageController(http.Controller):
+
+    @http.route(
+        "/api/colis",
+        type="http",
+        auth="public",
+        methods=["GET"],
+        csrf=False,
+    )
+    def list_colis(self, **kwargs):
+        """Return active parcels belonging to the bearer token's origin only."""
+        headers = {"Cache-Control": "no-store"}
+        authorization = request.httprequest.headers.get("Authorization", "")
+        match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43,128})", authorization, re.I)
+        if not match:
+            return request.make_json_response(
+                {"error": "Invalid or missing bearer token"}, status=401, headers=headers
+            )
+        digest = hashlib.sha256(match.group(1).encode("ascii")).hexdigest()
+        origin_id = request.env["ir.config_parameter"].sudo().get_param(
+            "system_confirmation.colis_api_token." + digest
+        )
+        if not origin_id or not str(origin_id).isdigit():
+            return request.make_json_response(
+                {"error": "Invalid or missing bearer token"}, status=401, headers=headers
+            )
+        origin = request.env["system.confirmation.origin"].sudo().browse(int(origin_id)).exists()
+        if not origin:
+            return request.make_json_response(
+                {"error": "Invalid or missing bearer token"}, status=401, headers=headers
+            )
+        try:
+            limit = int(kwargs.get("limit", 50))
+            offset = int(kwargs.get("offset", 0))
+            if not 1 <= limit <= 100 or not 0 <= offset <= 2147483647:
+                raise ValueError()
+        except (TypeError, ValueError):
+            return request.make_json_response(
+                {"error": "limit must be 1–100 and offset must be 0–2147483647"},
+                status=400, headers=headers,
+            )
+        orders = request.env["system.confirmation.colis"].sudo().with_context(active_test=True).search(
+            [("origin", "=", origin.id)], order="id desc", offset=offset, limit=limit + 1
+        )
+        parcels = []
+        for order in orders[:limit]:
+            client = order.client
+            city = order.client_ville
+            parcels.append({
+                "id": order.id,
+                "name": order.name,
+                "date": str(order.date) if order.date else None,
+                "status": order.colis_state,
+                "delivery_status": order.delivery_status or None,
+                "tracking_number": order.tracking_number or None,
+                "amount": order.amount,
+                "shipping_cost": order.shipping_cost,
+                "currency": order.currency_id.name,
+                "client": {
+                    "name": client.name or "",
+                    "telephone": client.telephone or "",
+                    "address": order.client_adresse or "",
+                    "city": city.name or "",
+                } if client else None,
+                "products": [{
+                    "id": line.product_id.id,
+                    "name": line.product_id.display_name,
+                    "reference": line.product_reference or "",
+                    "quantity": line.quantity,
+                    "unit": line.uom_id.name,
+                    "unit_price": line.online_price,
+                    "subtotal": line.subtotal,
+                } for line in order.items_line_ids],
+            })
+        return request.make_json_response(
+            {"origin": origin.name, "colis": parcels, "limit": limit,
+             "offset": offset, "has_more": len(orders) > limit},
+            headers=headers,
+        )
 
     @http.route(
         "/create_package",

@@ -50,7 +50,9 @@ class ParcelReservation(models.Model):
                 defer_parcel_reservation_check=_DEFER_CHECK
             )).update_draft_products(order_id, items, original, amount, original_amount)
             order.invalidate_recordset(["items_line_ids"])
-            order._check_draft_reservations(
+            # The creation screen allows edits that exceed the stock: the
+            # order is flagged out of stock instead of being rejected.
+            order.with_context(allow_out_of_stock=True)._check_draft_reservations(
                 old_products | order.items_line_ids.product_id, order.company_id
             )
         return result
@@ -81,6 +83,12 @@ class ParcelReservation(models.Model):
                 continue
             available = quant._get_available_quantity(product, location, strict=True)
             if float_compare(required, available, precision_rounding=product.uom_id.rounding) > 0:
+                if self.env.context.get("allow_out_of_stock"):
+                    # The order creation screen never blocks on stock: the
+                    # parcel is flagged instead, which keeps it a draft that
+                    # cannot be confirmed before the stock is replenished.
+                    self.sudo().write({"out_of_stock": True})
+                    continue
                 raise ParcelReservationError(
                     _("Création impossible : le produit %(product)s est déjà réservé ou son stock disponible est insuffisant (disponible : %(available)s, réservé dans les brouillons : %(required)s).")
                     % {"product": product.display_name, "available": available, "required": required}

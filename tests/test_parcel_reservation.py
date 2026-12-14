@@ -2,6 +2,7 @@ import json
 
 from odoo.tests.common import HttpCase, TransactionCase, tagged
 from odoo.exceptions import UserError
+from odoo.http import serialize_exception
 
 from ..models.parcel_reservation import ParcelReservationError
 
@@ -133,9 +134,19 @@ class TestParcelReservation(TransactionCase):
         first = self._package(5)
         first.action_archive()
         self._package(5)
-        with self.assertRaises(ParcelReservationError):
+        with self.assertRaises(ParcelReservationError) as caught:
             first.action_unarchive()
         self.assertFalse(first.active)
+        self.assertEqual(first.archive_state, "archived")
+        # The RPC client uses this fallback to show a warning for our
+        # subclass while the HTTP API can still catch its specific type.
+        serialized = serialize_exception(caught.exception)
+        self.assertEqual(serialized["context"]["exception_class"], "odoo.exceptions.UserError")
+        self.assertIn("Réapprovisionnez le stock", serialized["message"])
+        self.env["stock.quant"]._update_available_quantity(self.product, self.location, 5)
+        first.action_unarchive()
+        self.assertTrue(first.active)
+        self.assertEqual(first.archive_state, "none")
 
     def test_confirmation_respects_other_drafts_after_stock_changes(self):
         first = self._package(2)

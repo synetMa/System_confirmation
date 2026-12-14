@@ -9,6 +9,12 @@ _DEFER_CHECK = object()
 class ParcelReservationError(UserError):
     """A draft parcel would reserve more stock than is available."""
 
+    def __init__(self, message):
+        super().__init__(message)
+        # Odoo's web client identifies warning dialogs by exception name,
+        # not Python inheritance. Keep the distinct type for the HTTP API.
+        self.context = {"exception_class": "odoo.exceptions.UserError"}
+
 
 class ProductReservationLock(models.Model):
     _inherit = "product.product"
@@ -90,7 +96,7 @@ class ParcelReservation(models.Model):
                     self.sudo().write({"out_of_stock": True})
                     continue
                 raise ParcelReservationError(
-                    _("Création impossible : le produit %(product)s est déjà réservé ou son stock disponible est insuffisant (disponible : %(available)s, réservé dans les brouillons : %(required)s).")
+                    _("Opération impossible : le produit %(product)s est déjà réservé ou son stock disponible est insuffisant (disponible : %(available)s, réservé dans les brouillons : %(required)s). Réapprovisionnez le stock ou libérez des réservations, puis réessayez.")
                     % {"product": product.display_name, "available": available, "required": required}
                 )
 
